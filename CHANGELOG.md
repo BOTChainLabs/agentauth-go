@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.0 (Unreleased)
+
+- Controller L1 payment modes: `GetPaymentModes`, `CreatePaymentModeOperation`, `GetPaymentModeOperation` (bare JSON and `{data}` envelopes; 409 with same binding/target `BLOCKED` is correlatable).
+- Controller L2 intent helpers: `DisablePaymentProtection` (requires `Acknowledged=true`, default `FORCE_WALLET_LEGACY`) and `SwitchToAuthPaymentMode` (distinct from `EnablePaymentProtection`).
+- Product view: `GetPaymentProtection` maps modes to ENABLED / DISABLED / SWITCHING / UNKNOWN.
+- Wait helpers: `WaitPaymentModeOperation`, `WaitProtectionEnable`, `WaitIntegrationReady`, `ErrWaitTimeout` (timeout returns last value; never treated as success).
+- Runtime compose: `AuthorizeAndPreparePayment` / `AuthorizeAndPrepareWithContext` (DENY / status replay never Prepare).
+- Kernel Auth signing: `SignAuthWalletPayment` and `AuthorizePrepareAndSignWallet` (Runtime signature only; no Wallet API Key).
+- Provider retry helper: `RetryProviderWithAuthPayment` sets `PAYMENT-SIGNATURE` (standard Base64 of payload), `X-AgentAuth-Payment-Execution`, and `X-AgentAuth-Claim-Receipt`; does not parse business responses.
+
 ## v0.1.1
 
 - `GetPaymentExecution` accepts AgentPay `ape_` payment execution IDs. The previous `pex_` client check rejected live IDs and blocked settlement status queries.

@@ -2,7 +2,7 @@
 
 AgentAuth client for trusted integration backends and Agent Runtimes. This module is independent of the private `agent-auth-service` Go module. The backend and Runtime use separate client types and credentials.
 
-Install the published release with `go get github.com/BOTChainLabs/agentauth-go@v0.1.5`.
+Install with `go get github.com/BOTChainLabs/agentauth-go@v0.2.0`.
 
 ## Register and recover an association
 
@@ -42,6 +42,23 @@ Generate the Runtime key on the Runtime and give only `RuntimePublicCredential(k
 
 After checking the local Agent manager and recording the authorized person's explicit confirmation, the trusted backend may call `EnablePaymentProtection(ctx, sessionID, approvedDigest, confirmationRecordID, stableOperationKey)`. This returns a durable operation; use `GetPaymentProtectionOperation` and its current `IntegrationStatus` to follow progress. A pending or unknown operation is not permission to pay. Repeat an uncertain request with the same key, digest, and confirmation reference. AgentAuth holds the AgentPay Admin credential; the SDK never does. Once the binding, Session and payment service checks pass, the platform enables AgentPay protection without an additional path switch.
 
+To leave Auth so ordinary (non-Auth) Kernel payments can proceed, the trusted backend must record Owner confirmation and then close **wallet-wide** payment protection. `Acknowledged` must be `true` or the SDK returns without calling the network:
+
+```go
+op, err := client.DisablePaymentProtection(ctx, agentauth.DisablePaymentProtectionRequest{
+    BindingID:       bindingID,
+    ConfirmationRef: confirmationRecordID,
+    Acknowledged:    true,
+    Reason:          "pay-unprotected-service",
+    IdempotencyKey:  stableDisableKey,
+})
+if err != nil { return err }
+// Poll GetPaymentModeOperation(op.OperationID) until SUCCEEDED / FAILED / BLOCKED.
+// Ordinary Kernel pay is outside this module (agentpay-kernel-payer-go).
+```
+
+If the wallet previously left Auth and already has a READY Session, switch back with `SwitchToAuthPaymentMode` — do not reuse `EnablePaymentProtection` for that case. Read the current modes snapshot with `GetPaymentModes`.
+
 ## Runtime payment calls
 
 ```go
@@ -51,28 +68,54 @@ signer, err := agentauth.NewRuntimeSigner(sessionID, key)
 if err != nil { return err }
 runtime, err := agentauth.NewRuntimeClient(agentauth.RuntimeConfig{
     AuthURL: "https://auth.example.com", AgentPayURL: "https://agentpay.example.com",
+    WalletURL: "https://wallet.example.com", // optional default for Kernel Auth signing
     Signer: signer,
 })
 if err != nil { return err }
 
-// After receiving the Provider's 402 payment_required and request binding:
-paymentContext, err := runtime.CreatePaymentContext(ctx, contextRequest)
+// Preferred Kernel Auth path after a Provider 402:
+prepared, err := runtime.AuthorizePrepareAndSignWallet(ctx, agentauth.AuthorizePrepareAndSignWalletRequest{
+    AuthorizeAndPrepareRequest: agentauth.AuthorizeAndPrepareRequest{
+        PaymentContextRequest: &contextRequest,
+        BusinessKey:           stableBusinessKey,
+    },
+    WalletID: walletID,
+})
 if err != nil { return err }
-decision, err := runtime.AuthorizePayment(ctx, paymentContext.PaymentContextToken, stableBusinessKey)
-if err != nil { return err }
-if decision.IsDenied() { /* handle decision.ReasonCode */ }
-if decision.IsStatusReplay() { /* query the original Authorization/Execution */ }
-if decision.IsAllowed() {
-    execution, err := runtime.PreparePaymentExecution(ctx, decision.AuthorizationProof,
-        paymentContext.PaymentContextToken, stableBusinessKey)
-    _ = execution
+switch prepared.Outcome {
+case "DENIED":
+    // handle prepared.Decision.ReasonCode
+case "STATUS_REPLAY", "NEED_QUERY":
+    // recover with GetAuthorization / GetPaymentExecution; do not open a new key
+case "ALLOW_PREPARED":
+    resp, err := runtime.RetryProviderWithAuthPayment(ctx, agentauth.RetryProviderWithAuthPaymentRequest{
+        Request:        frozenBusinessRequest, // same method/URL/body as the 402 challenge
+        PaymentPayload: prepared.Sign.PaymentPayload,
+        ExecutionID:    prepared.Execution.PaymentExecutionID,
+        ClaimReceipt:   prepared.Execution.ClaimReceipt,
+    })
     if err != nil { return err }
+    defer resp.Body.Close()
+    // Caller inspects business status and PAYMENT-RESPONSE; SDK does not.
 }
 ```
 
-`AuthorizePayment` and `PreparePaymentExecution` retry transient failures once by default. Each attempt uses the same business key and body with a fresh Runtime signature. Set `RetryAttempts: 1` to disable automatic retries. A changed payment Context, Session, or business action needs a new business key; a 409 conflict is returned to the caller. The SDK never treats a timeout as proof that a payment did not execute. `GetAuthorization` and `GetPaymentExecution` query original outcomes. The EOA Permit2 signature and Wallet payment authorization remain separate resource-owner operations; the Runtime can use `RuntimeSigner.Sign` with the `wallet` audience where the Wallet API requires its signed envelope.
+`RetryProviderWithAuthPayment` only adds the Auth triad from《付款接入指南》§5.3 — `PAYMENT-SIGNATURE` (standard Base64 of `payment_payload`), `X-AgentAuth-Payment-Execution`, `X-AgentAuth-Claim-Receipt` — then `Do`s the frozen request. It does not interpret Provider semantics.
+
+EOA payers can stop after `AuthorizeAndPreparePayment` / `AuthorizeAndPrepareWithContext` and sign `SigningPayload` in the frontend, then call the same retry helper with their assembled payload. The lower-level `CreatePaymentContext` → `AuthorizePayment` → `PreparePaymentExecution` steps remain available. `AuthorizePayment` and `PreparePaymentExecution` retry transient failures once by default. Each attempt uses the same business key and body with a fresh Runtime signature. Set `RetryAttempts: 1` to disable automatic retries. A changed payment Context, Session, or business action needs a new business key; a 409 conflict is returned to the caller. The SDK never treats a timeout as proof that a payment did not execute. `GetAuthorization` and `GetPaymentExecution` query original outcomes. `SignAuthWalletPayment` uses only the Runtime signature (audience `wallet`); it never sends a Wallet project API key.
 
 AgentPay currently wraps `POST /v1/auth-payment-contexts` success in `{ "data": ... }`. The SDK handles that response specifically; its execution API uses direct JSON. The AgentPay server response is not changed by this SDK.
+
+## Module boundaries
+
+| Need | Use |
+|---|---|
+| Auth payment-mode switch / disable protection | this SDK (`DisablePaymentProtection` / `SwitchToAuthPaymentMode`) |
+| Kernel Auth signing `x402-authorizations` | this SDK (`SignAuthWalletPayment` / `AuthorizePrepareAndSignWallet`) |
+| Retry Provider with Auth payment headers | this SDK (`RetryProviderWithAuthPayment`) |
+| Wallet create / Permit2 Approve / whitelist | `agent-wallet-go` |
+| Ordinary (non-Auth) Kernel pay | `agentpay-kernel-payer-go` |
+| AgentPay `/internal` Admin Token | never from an integration SDK |
 
 If the business system has no Agent ID yet, generate one **and persist it before registration**. Generating a fresh ID on each retry would create separate associations. The SDK does not store business records or decide who may manage an Agent.
 

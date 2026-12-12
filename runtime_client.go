@@ -16,8 +16,11 @@ import (
 type RuntimeConfig struct {
 	AuthURL     string
 	AgentPayURL string
-	Signer      *RuntimeSigner
-	HTTPClient  *http.Client
+	// WalletURL is the optional default Wallet API base for SignAuthWalletPayment.
+	// A per-request WalletBaseURL overrides this value.
+	WalletURL  string
+	Signer     *RuntimeSigner
+	HTTPClient *http.Client
 	// RetryAttempts is the total number of attempts for idempotent Runtime
 	// writes (1..3). Zero uses two attempts.
 	RetryAttempts int
@@ -25,10 +28,10 @@ type RuntimeConfig struct {
 
 // RuntimeClient has no control-plane credential or administrative capability.
 type RuntimeClient struct {
-	authURL, agentPayURL string
-	signer               *RuntimeSigner
-	httpClient           *http.Client
-	retryAttempts        int
+	authURL, agentPayURL, walletURL string
+	signer                          *RuntimeSigner
+	httpClient                      *http.Client
+	retryAttempts                   int
 }
 
 func NewRuntimeClient(cfg RuntimeConfig) (*RuntimeClient, error) {
@@ -46,6 +49,13 @@ func NewRuntimeClient(cfg RuntimeConfig) (*RuntimeClient, error) {
 			return nil, err
 		}
 	}
+	walletURL := ""
+	if cfg.WalletURL != "" {
+		walletURL, err = validateBaseURL(cfg.WalletURL)
+		if err != nil {
+			return nil, err
+		}
+	}
 	client := cfg.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
@@ -59,7 +69,10 @@ func NewRuntimeClient(cfg RuntimeConfig) (*RuntimeClient, error) {
 	if attempts < 1 || attempts > 3 {
 		return nil, errors.New("agentauth: RetryAttempts must be 1..3")
 	}
-	return &RuntimeClient{authURL: authURL, agentPayURL: payURL, signer: cfg.Signer, httpClient: &copyClient, retryAttempts: attempts}, nil
+	return &RuntimeClient{
+		authURL: authURL, agentPayURL: payURL, walletURL: walletURL,
+		signer: cfg.Signer, httpClient: &copyClient, retryAttempts: attempts,
+	}, nil
 }
 
 func validateBaseURL(raw string) (string, error) {
