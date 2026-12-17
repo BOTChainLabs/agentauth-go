@@ -124,6 +124,10 @@ func Enroll(ctx context.Context, client *agentauth.ControllerClient, callbacks C
 		return out, err
 	}
 	out.Operation = operation
+	// Prefer WaitIntegrationReady (or WaitProtectionEnable) until READY; a single
+	// GetIntegrationStatus snapshot is not enough to open payment. Wallet management
+	// readiness (create / Permit2 / whitelist) stays outside this module — inject an
+	// EnsureWalletPaymentReady hook in the integrating service if needed.
 	status, err := client.GetIntegrationStatus(ctx, session.SessionID)
 	if err != nil {
 		return out, err

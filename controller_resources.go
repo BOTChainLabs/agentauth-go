@@ -209,25 +209,47 @@ func (c *ControllerClient) checkBinding(v ResourceBinding, agentID string) error
 // call is shared by control-plane operations. Callers own the business key so
 // a lost response can be replayed with precisely the same request body.
 func (c *ControllerClient) call(ctx context.Context, method, path, key string, body, out any, success ...int) error {
+	raw, status, err := c.callRaw(ctx, method, path, key, body)
+	if err != nil {
+		return err
+	}
+	for _, code := range success {
+		if status == code {
+			if err := json.Unmarshal(raw, out); err != nil {
+				return fmt.Errorf("agentauth: decode response: %w", err)
+			}
+			return nil
+		}
+	}
+	apiErr := &APIError{StatusCode: status}
+	if json.Unmarshal(raw, apiErr) == nil && apiErr.Code != "" {
+		return apiErr
+	}
+	return fmt.Errorf("agentauth: HTTP %d: invalid error response", status)
+}
+
+// callRaw performs a control-plane request and returns the raw body plus status.
+// Success decoding is left to the caller so modes can peel a {"data": ...} envelope.
+func (c *ControllerClient) callRaw(ctx context.Context, method, path, key string, body any) ([]byte, int, error) {
 	if c == nil {
-		return errors.New("agentauth: nil ControllerClient")
+		return nil, 0, errors.New("agentauth: nil ControllerClient")
 	}
 	pathOnly, query, _ := strings.Cut(path, "?")
 	for _, part := range strings.Split(pathOnly, "/") {
 		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "?#%\\") {
-			return errors.New("agentauth: invalid path identifier")
+			return nil, 0, errors.New("agentauth: invalid path identifier")
 		}
 	}
 	if method != http.MethodGet {
 		if err := validateKey(key); err != nil {
-			return err
+			return nil, 0, err
 		}
 	} else if key != "" {
-		return errors.New("agentauth: GET must not carry an idempotency key")
+		return nil, 0, errors.New("agentauth: GET must not carry an idempotency key")
 	}
 	target, err := url.JoinPath(c.baseURL, "v1", pathOnly)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	if query != "" {
 		target += "?" + query
@@ -236,15 +258,15 @@ func (c *ControllerClient) call(ctx context.Context, method, path, key string, b
 	if body != nil {
 		payload, err = json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, 0, err
 		}
 		if len(payload) > 64<<10 {
-			return errors.New("agentauth: request body too large")
+			return nil, 0, errors.New("agentauth: request body too large")
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	req.Header.Set("X-Controller-Key", c.controllerKey)
 	if body != nil {
@@ -255,29 +277,17 @@ func (c *ControllerClient) call(ctx context.Context, method, path, key string, b
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("agentauth: control request: %w", err)
+		return nil, 0, fmt.Errorf("agentauth: control request: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	if len(raw) > maxResponseBytes {
-		return errors.New("agentauth: response too large")
+		return nil, 0, errors.New("agentauth: response too large")
 	}
-	for _, status := range success {
-		if resp.StatusCode == status {
-			if err := json.Unmarshal(raw, out); err != nil {
-				return fmt.Errorf("agentauth: decode response: %w", err)
-			}
-			return nil
-		}
-	}
-	apiErr := &APIError{StatusCode: resp.StatusCode}
-	if json.Unmarshal(raw, apiErr) == nil && apiErr.Code != "" {
-		return apiErr
-	}
-	return fmt.Errorf("agentauth: HTTP %d: invalid error response", resp.StatusCode)
+	return raw, resp.StatusCode, nil
 }
 
 func validateKey(key string) error {
