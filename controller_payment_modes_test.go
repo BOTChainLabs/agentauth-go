@@ -122,6 +122,7 @@ func TestCreatePaymentModeOperationAccepted(t *testing.T) {
 			"target_mode":             "LEGACY",
 			"status":                  "PAUSING",
 			"step":                    "pause",
+			"source":                  PaymentModeSourceModeOperation,
 			"available_payment_modes": []string{"SWITCHING"},
 		})
 	}))
@@ -139,6 +140,73 @@ func TestCreatePaymentModeOperationAccepted(t *testing.T) {
 	})
 	if err != nil || op.OperationID != "apo_1" || op.Status != "PAUSING" || !sawIdempotency {
 		t.Fatalf("op=%+v err=%v saw=%v", op, err, sawIdempotency)
+	}
+	if op.Source != PaymentModeSourceModeOperation {
+		t.Fatalf("source=%q", op.Source)
+	}
+}
+
+func TestCreatePaymentModeOperationZeroBindingOmitsBindingID(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := body["binding_id"]; ok {
+			t.Fatalf("binding_id must be omitted, body=%v", body)
+		}
+		if body["wallet_id"] != "wal_zb" || body["wallet_project_id"] != "prj_zb" {
+			t.Fatalf("body=%v", body)
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"target_mode": "LEGACY",
+			"status":      "SUCCEEDED",
+			"step":        "done",
+			"source":      PaymentModeSourceWalletDirect,
+		})
+	}))
+	defer server.Close()
+
+	client, err := NewControllerClient(ControllerConfig{
+		BaseURL: server.URL, ControllerKey: "ck_demo", ProjectID: "project-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := client.CreatePaymentModeOperation(context.Background(), CreatePaymentModeOperationRequest{
+		TargetMode: "LEGACY", ConfirmationRef: "pmode_zb",
+		WalletID: "wal_zb", WalletProjectID: "prj_zb", IdempotencyKey: "idem-zb-create",
+	})
+	if err != nil || op.Source != PaymentModeSourceWalletDirect || op.Status != "SUCCEEDED" {
+		t.Fatalf("op=%+v err=%v", op, err)
+	}
+	if op.OperationID != "" {
+		t.Fatalf("WALLET_DIRECT may omit operation_id, got %q", op.OperationID)
+	}
+}
+
+func TestCreatePaymentModeOperationEmptyBindingRejectsAgentAuth(t *testing.T) {
+	t.Parallel()
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+
+	client, err := NewControllerClient(ControllerConfig{
+		BaseURL: server.URL, ControllerKey: "ck_demo", ProjectID: "project-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.CreatePaymentModeOperation(context.Background(), CreatePaymentModeOperationRequest{
+		TargetMode: "AGENT_AUTH", ConfirmationRef: "pmode_1",
+		WalletID: "wal_1", WalletProjectID: "prj_1", IdempotencyKey: "idem-aa",
+	})
+	if err == nil || called {
+		t.Fatalf("err=%v called=%v", err, called)
 	}
 }
 
@@ -297,5 +365,23 @@ func TestGetPaymentModeOperation(t *testing.T) {
 	op, err := client.GetPaymentModeOperation(context.Background(), "apo_1")
 	if err != nil || op.Status != "SUCCEEDED" || op.AvailablePaymentModes[0] != "LEGACY" {
 		t.Fatalf("op=%+v err=%v", op, err)
+	}
+}
+
+func TestWalletScopedBlockedConflictRequiresWalletPair(t *testing.T) {
+	in := CreatePaymentModeOperationRequest{TargetMode: "LEGACY", WalletID: "wal_a", WalletProjectID: "prj_a"}
+	for _, tc := range []struct {
+		wallet, project string
+		want            bool
+	}{
+		{"wal_a", "prj_a", true}, {"wal_b", "prj_a", false}, {"wal_a", "prj_b", false}, {"", "prj_a", false}, {"wal_a", "", false},
+	} {
+		raw, err := json.Marshal(map[string]any{"data": map[string]string{"operation_id": "apo_a", "target_mode": "LEGACY", "status": "BLOCKED", "wallet_id": tc.wallet, "wallet_project_id": tc.project}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := acceptConflictModeOperation(raw, in); ok != tc.want {
+			t.Errorf("wallet=%q project=%q accepted=%v", tc.wallet, tc.project, ok)
+		}
 	}
 }

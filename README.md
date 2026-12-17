@@ -57,7 +57,42 @@ if err != nil { return err }
 // Ordinary Kernel pay is outside this module (agentpay-kernel-payer-go).
 ```
 
-If the wallet previously left Auth and already has a READY Session, switch back with `SwitchToAuthPaymentMode` — do not reuse `EnablePaymentProtection` for that case. Read the current modes snapshot with `GetPaymentModes`.
+**Zero-binding / pre-bind exit** (wallet already `AGENT_AUTH_REQUIRED`, this Auth project has **no** binding history): omit `BindingID`, pass both wallet fields, and a Wallet-issued `WalletExitAssertion` (from `agent-wallet` `CreateWalletExitAssertion` with the project API key — binds `auth_project_id` + wallet). Auth returns `Source=WALLET_DIRECT` (often already terminal); with `Wait` set the SDK does not poll:
+
+```go
+exit, err := walletClient.CreateWalletExitAssertion(ctx, wallet.CreateWalletExitAssertionInput{
+    WalletID: walletID, AuthProjectID: authProjectID, IdempotencyKey: stableExitAssertKey,
+})
+// ...
+op, err := client.DisablePaymentProtection(ctx, agentauth.DisablePaymentProtectionRequest{
+    WalletID:            walletID,
+    WalletProjectID:     walletProjectID,
+    WalletExitAssertion: exit.WalletExitAssertion,
+    ConfirmationRef:     confirmationRecordID,
+    Acknowledged:        true,
+    Reason:              "exit-auth-before-binding",
+    IdempotencyKey:      stableDisableKey,
+    Wait:                &agentauth.WaitOption{},
+})
+// op.Source == agentauth.PaymentModeSourceWalletDirect
+```
+
+**Multi-binding / whole-wallet exit** (this Auth project already has binding history, including `REVOKED`): pass `WalletID` + `WalletProjectID` (optional `BindingID` as anchor). Exit assertion is **not** required. With wallet fields present the SDK forces `FORCE_WALLET_LEGACY` and Auth/AgentPay run **wallet-scoped** disable. Do not use `SAFE_SKIP` on the wallet path — that remains EOA / single-binding **without** wallet fields only.
+
+```go
+op, err := client.DisablePaymentProtection(ctx, agentauth.DisablePaymentProtectionRequest{
+    // BindingID: optional anchor — still whole-wallet when Wallet* are set
+    WalletID:        walletID,
+    WalletProjectID: walletProjectID,
+    ConfirmationRef: confirmationRecordID,
+    Acknowledged:    true,
+    DowngradePolicy: "FORCE_WALLET_LEGACY", // default when empty; SAFE_SKIP coerced
+    IdempotencyKey:  stableDisableKey,
+    Wait:            &agentauth.WaitOption{},
+})
+```
+
+There is **no** zero-binding `SwitchToAuthPaymentMode` — re-entering Auth still requires binding first. If the wallet previously left Auth and already has a READY Session, switch back with `SwitchToAuthPaymentMode`. Read the current modes snapshot with `GetPaymentModes`.
 
 ## Runtime payment calls
 

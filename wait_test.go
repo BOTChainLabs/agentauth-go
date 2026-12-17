@@ -50,6 +50,98 @@ func TestWaitPaymentModeOperationTerminal(t *testing.T) {
 	}
 }
 
+func TestWaitPaymentModeOperationEmptyIDFailsFast(t *testing.T) {
+	t.Parallel()
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+
+	client, err := NewControllerClient(ControllerConfig{
+		BaseURL: server.URL, ControllerKey: "ck_demo", ProjectID: "project-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.WaitPaymentModeOperation(context.Background(), "", WaitOption{
+		Timeout: time.Second, PollInterval: 10 * time.Millisecond,
+	})
+	if err == nil || called {
+		t.Fatalf("err=%v called=%v", err, called)
+	}
+}
+
+func TestWaitModeOpPreservingCreateWalletDirectShortCircuit(t *testing.T) {
+	t.Parallel()
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+
+	client, err := NewControllerClient(ControllerConfig{
+		BaseURL: server.URL, ControllerKey: "ck_demo", ProjectID: "project-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := PaymentModeOperation{
+		OperationID: "apo_direct",
+		TargetMode:  "LEGACY",
+		Status:      "SUCCEEDED",
+		Source:      PaymentModeSourceWalletDirect,
+	}
+	op, err := waitModeOpPreservingCreate(context.Background(), client, created, WaitOption{
+		Timeout: time.Second, PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil || op.Source != PaymentModeSourceWalletDirect || called {
+		t.Fatalf("op=%+v err=%v called=%v", op, err, called)
+	}
+}
+
+func TestWaitModeOpPollsNonTerminalWalletDirect(t *testing.T) {
+	t.Parallel()
+	var gets int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		gets++
+		status := "PAUSING"
+		if gets >= 2 {
+			status = "SUCCEEDED"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"operation_id": "apo_wd_inflight",
+			"target_mode":  "LEGACY",
+			"status":       status,
+			"step":         "wallet_direct_writing",
+			"source":       PaymentModeSourceWalletDirect,
+		})
+	}))
+	defer server.Close()
+
+	client, err := NewControllerClient(ControllerConfig{
+		BaseURL: server.URL, ControllerKey: "ck_demo", ProjectID: "project-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := PaymentModeOperation{
+		OperationID: "apo_wd_inflight",
+		TargetMode:  "LEGACY",
+		Status:      "PAUSING",
+		Source:      PaymentModeSourceWalletDirect,
+	}
+	op, err := waitModeOpPreservingCreate(context.Background(), client, created, WaitOption{
+		Timeout: time.Second, PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil || op.Status != "SUCCEEDED" || gets < 2 {
+		t.Fatalf("op=%+v err=%v gets=%d", op, err, gets)
+	}
+}
+
 func TestWaitPaymentModeOperationTimeout(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

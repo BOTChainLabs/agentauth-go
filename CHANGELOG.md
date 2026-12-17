@@ -4,6 +4,10 @@
 
 - Controller L1 payment modes: `GetPaymentModes`, `CreatePaymentModeOperation`, `GetPaymentModeOperation` (bare JSON and `{data}` envelopes; 409 with same binding/target `BLOCKED` is correlatable).
 - Controller L2 intent helpers: `DisablePaymentProtection` (requires `Acknowledged=true`, default `FORCE_WALLET_LEGACY`) and `SwitchToAuthPaymentMode` (distinct from `EnablePaymentProtection`).
+- **P4/P5**: `DisablePaymentProtection` `BindingID` optional — empty + `WalletID`/`WalletProjectID` for zero-binding / whole-wallet exit; wallet path forces `FORCE_WALLET_LEGACY` (coerces `SAFE_SKIP`).
+- **P4 pre-bind**: optional `WalletExitAssertion` (Wallet-issued `DISABLE_AGENT_AUTH`); Auth requires it when the Controller project has no binding history for that wallet.
+- `PaymentModeOperation.Source`: `MODE_OPERATION` | `WALLET_DIRECT` (`PaymentModeSource*` constants); Create L1 omits empty `binding_id` (`omitempty`); `WALLET_DIRECT` may omit `operation_id`.
+- Wait: `WALLET_DIRECT` short-circuits (no poll); empty `operation_id` on `WaitPaymentModeOperation` fails fast.
 - Product view: `GetPaymentProtection` maps modes to ENABLED / DISABLED / SWITCHING / UNKNOWN.
 - Wait helpers: `WaitPaymentModeOperation`, `WaitProtectionEnable`, `WaitIntegrationReady`, `ErrWaitTimeout` (timeout returns last value; never treated as success).
 - Runtime compose: `AuthorizeAndPreparePayment` / `AuthorizeAndPrepareWithContext` (DENY / status replay never Prepare).

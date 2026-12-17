@@ -37,25 +37,40 @@ type PaymentModesOptions struct {
 	WalletProjectID string
 }
 
+// Payment mode operation Source values returned by Auth / AgentPay.
+const (
+	PaymentModeSourceModeOperation = "MODE_OPERATION"
+	PaymentModeSourceWalletDirect  = "WALLET_DIRECT"
+)
+
 // CreatePaymentModeOperationRequest starts a durable LEGACY / AGENT_AUTH mode switch.
+// BindingID may be empty for zero-binding / wallet-scoped LEGACY exit when WalletID
+// and WalletProjectID are both set; empty BindingID is omitted from JSON.
 type CreatePaymentModeOperationRequest struct {
-	BindingID             string `json:"binding_id"`
+	BindingID             string `json:"binding_id,omitempty"`
 	TargetMode            string `json:"target_mode"`
 	Reason                string `json:"reason,omitempty"`
 	ConfirmationRef       string `json:"confirmation_ref"`
 	WalletID              string `json:"wallet_id,omitempty"`
 	WalletProjectID       string `json:"wallet_project_id,omitempty"`
 	WalletDowngradePolicy string `json:"wallet_downgrade_policy,omitempty"`
-	IdempotencyKey        string `json:"-"`
+	// WalletExitAssertion is required for pre-bind (zero history) WALLET_DIRECT exit.
+	// Issued by Wallet POST /v1/auth-wallet-exit-assertions (project API key).
+	WalletExitAssertion string `json:"wallet_exit_assertion,omitempty"`
+	IdempotencyKey      string `json:"-"`
 }
 
 // PaymentModeOperation is a durable Auth payment-mode operation.
+// Source is MODE_OPERATION (async apo_) or WALLET_DIRECT (zero-binding sync exit).
 type PaymentModeOperation struct {
-	OperationID           string    `json:"operation_id"`
-	BindingID             string    `json:"binding_id"`
+	WalletID              string    `json:"wallet_id,omitempty"`
+	WalletProjectID       string    `json:"wallet_project_id,omitempty"`
+	OperationID           string    `json:"operation_id,omitempty"`
+	BindingID             string    `json:"binding_id,omitempty"`
 	TargetMode            string    `json:"target_mode"`
 	Status                string    `json:"status"`
 	Step                  string    `json:"step"`
+	Source                string    `json:"source,omitempty"` // MODE_OPERATION | WALLET_DIRECT
 	WalletModeSkipped     string    `json:"wallet_mode_skipped,omitempty"`
 	ResultReason          string    `json:"result_reason,omitempty"`
 	AvailablePaymentModes []string  `json:"available_payment_modes,omitempty"`
@@ -91,12 +106,25 @@ func (c *ControllerClient) GetPaymentModes(ctx context.Context, bindingID string
 }
 
 // CreatePaymentModeOperation starts or associates a payment-mode switch operation.
+// Empty BindingID is allowed when WalletID and WalletProjectID are set and
+// TargetMode is LEGACY (zero-binding / wallet-scoped exit).
 // HTTP 409 with a same binding/target BLOCKED operation body is treated as a
 // correlatable result (aligned with the Raise Demo matrix); other conflicts remain errors.
+// When BindingID is empty, correlatable 409 still requires matching BindingID
+// (both empty), TargetMode, WalletID and WalletProjectID.
 func (c *ControllerClient) CreatePaymentModeOperation(ctx context.Context, in CreatePaymentModeOperationRequest) (PaymentModeOperation, error) {
 	var out PaymentModeOperation
-	if !validID(in.BindingID, "arb_") {
-		return out, errors.New("agentauth: invalid binding ID")
+	if in.BindingID != "" {
+		if !validID(in.BindingID, "arb_") {
+			return out, errors.New("agentauth: invalid binding ID")
+		}
+	} else {
+		if in.WalletID == "" || in.WalletProjectID == "" {
+			return out, errors.New("agentauth: wallet_id and wallet_project_id are required when binding_id is empty")
+		}
+		if in.TargetMode != "LEGACY" {
+			return out, errors.New("agentauth: empty binding_id requires target_mode LEGACY")
+		}
 	}
 	if in.TargetMode != "LEGACY" && in.TargetMode != "AGENT_AUTH" {
 		return out, errors.New("agentauth: target_mode must be LEGACY or AGENT_AUTH")
@@ -116,7 +144,8 @@ func (c *ControllerClient) CreatePaymentModeOperation(ctx context.Context, in Cr
 		if err != nil {
 			return PaymentModeOperation{}, err
 		}
-		if out.OperationID == "" {
+		// MODE_OPERATION (or empty Source) requires apo_; WALLET_DIRECT may omit it.
+		if out.OperationID == "" && out.Source != PaymentModeSourceWalletDirect {
 			return PaymentModeOperation{}, errors.New("agentauth: payment mode operation response missing operation_id")
 		}
 		return out, nil
@@ -151,6 +180,10 @@ func acceptConflictModeOperation(raw []byte, in CreatePaymentModeOperationReques
 		return empty, false
 	}
 	if op.BindingID != in.BindingID || op.TargetMode != in.TargetMode {
+		return empty, false
+	}
+	if in.BindingID == "" && (op.WalletID == "" || op.WalletProjectID == "" ||
+		op.WalletID != in.WalletID || op.WalletProjectID != in.WalletProjectID) {
 		return empty, false
 	}
 	if op.Status != "BLOCKED" {

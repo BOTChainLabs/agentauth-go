@@ -39,8 +39,12 @@ func (opt WaitOption) normalized() (timeout, interval time.Duration, isTerminal 
 
 // WaitPaymentModeOperation polls GetPaymentModeOperation until a terminal
 // status (SUCCEEDED / FAILED / BLOCKED by default) or timeout.
+// Empty operationID fails immediately without HTTP (WALLET_DIRECT has no apo_).
 func (c *ControllerClient) WaitPaymentModeOperation(ctx context.Context, operationID string, opt WaitOption) (PaymentModeOperation, error) {
 	var last PaymentModeOperation
+	if operationID == "" {
+		return last, errors.New("agentauth: operation_id is required")
+	}
 	timeout, interval, isTerminal := opt.normalized()
 	if isTerminal == nil {
 		isTerminal = func(status string) bool {
