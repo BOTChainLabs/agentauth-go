@@ -13,6 +13,7 @@
 - Runtime compose: `AuthorizeAndPreparePayment` / `AuthorizeAndPrepareWithContext` (DENY / status replay never Prepare).
 - Kernel Auth signing: `SignAuthWalletPayment` and `AuthorizePrepareAndSignWallet` (Runtime signature only; no Wallet API Key).
 - Provider retry helper: `RetryProviderWithAuthPayment` sets `PAYMENT-SIGNATURE` (standard Base64 of payload), `X-AgentAuth-Payment-Execution`, and `X-AgentAuth-Claim-Receipt`; does not parse business responses.
+- `Budget.HasInflightCount()` reports whether JSON decoding saw `inflight_count`, so a missing field is not treated as a real 0.
 
 ## v0.1.1
 

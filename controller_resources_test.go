@@ -94,6 +94,23 @@ func TestControllerBindingAndSessionFlow(t *testing.T) {
 	}
 }
 
+func TestBudgetHasInflightCountDistinguishesMissingField(t *testing.T) {
+	var missing Budget
+	if err := json.Unmarshal([]byte(`{"budget_date":"2026-12-21","daily_committed":"0"}`), &missing); err != nil {
+		t.Fatal(err)
+	}
+	if missing.HasInflightCount() || missing.InflightCount != 0 {
+		t.Fatalf("missing inflight_count must not look present: %+v", missing)
+	}
+	var zero Budget
+	if err := json.Unmarshal([]byte(`{"budget_date":"2026-12-21","inflight_count":0}`), &zero); err != nil {
+		t.Fatal(err)
+	}
+	if !zero.HasInflightCount() || zero.InflightCount != 0 {
+		t.Fatalf("real zero inflight_count must be present: %+v", zero)
+	}
+}
+
 func TestControllerRejectsWrongProjectBinding(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"resource_binding_id":"arb_test","auth_agent_id":"aag_test","project_id":"other"}`)

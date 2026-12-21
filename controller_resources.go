@@ -60,6 +60,53 @@ type Budget struct {
 	MaxInflightUnits  string `json:"max_inflight_units"`
 	InflightCount     int    `json:"inflight_count"`
 	MaxInflightCount  int    `json:"max_inflight_count"`
+	inflightCountSet  bool
+}
+
+// HasInflightCount reports whether JSON decoding saw inflight_count. A missing
+// field and a real 0 both leave InflightCount at 0, so callers that must not
+// treat absence as zero should check this flag. In-memory Budget values that
+// never went through JSON decoding report false.
+func (b *Budget) HasInflightCount() bool {
+	return b != nil && b.inflightCountSet
+}
+
+// UnmarshalJSON records whether inflight_count was present in the payload.
+func (b *Budget) UnmarshalJSON(data []byte) error {
+	type budgetJSON struct {
+		Unit              string `json:"unit"`
+		Scope             string `json:"scope"`
+		ResourceBindingID string `json:"resource_binding_id"`
+		BudgetDate        string `json:"budget_date"`
+		DailyLimit        string `json:"daily_limit"`
+		DailyCommitted    string `json:"daily_committed"`
+		DailyReserved     string `json:"daily_reserved"`
+		DailyAvailable    string `json:"daily_available"`
+		LifetimeLimit     string `json:"lifetime_limit"`
+		LifetimeCommitted string `json:"lifetime_committed"`
+		LifetimeReserved  string `json:"lifetime_reserved"`
+		LifetimeAvailable string `json:"lifetime_available"`
+		MaxInflightUnits  string `json:"max_inflight_units"`
+		InflightCount     *int   `json:"inflight_count"`
+		MaxInflightCount  int    `json:"max_inflight_count"`
+	}
+	var raw budgetJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*b = Budget{
+		Unit: raw.Unit, Scope: raw.Scope, ResourceBindingID: raw.ResourceBindingID,
+		BudgetDate: raw.BudgetDate, DailyLimit: raw.DailyLimit, DailyCommitted: raw.DailyCommitted,
+		DailyReserved: raw.DailyReserved, DailyAvailable: raw.DailyAvailable,
+		LifetimeLimit: raw.LifetimeLimit, LifetimeCommitted: raw.LifetimeCommitted,
+		LifetimeReserved: raw.LifetimeReserved, LifetimeAvailable: raw.LifetimeAvailable,
+		MaxInflightUnits: raw.MaxInflightUnits, MaxInflightCount: raw.MaxInflightCount,
+	}
+	if raw.InflightCount != nil {
+		b.InflightCount = *raw.InflightCount
+		b.inflightCountSet = true
+	}
+	return nil
 }
 
 type BindingChallengeRequest struct {
