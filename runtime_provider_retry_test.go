@@ -109,3 +109,43 @@ func TestRetryProviderWithAuthPaymentRejectsNonReplayableBody(t *testing.T) {
 		t.Fatal("expected replayable-body error")
 	}
 }
+
+func TestRetryProviderWithAuthPaymentQuote(t *testing.T) {
+	const header = "X-AgentPay-Quote-Id"
+	for _, tc := range []struct {
+		name, payload, want string
+		invalid             bool
+	}{
+		{"dynamic", `{"accepted":{"extra":{"quoteId":"quote_abc-1"}}}`, "quote_abc-1", false},
+		{"fixed", `{"accepted":{"extra":{}}}`, "", false},
+		{"empty", `{"accepted":{"extra":{"quoteId":""}}}`, "", true},
+		{"null", `{"accepted":{"extra":{"quoteId":null}}}`, "", true},
+		{"numeric", `{"accepted":{"extra":{"quoteId":123}}}`, "", true},
+		{"unsafe", `{"accepted":{"extra":{"quoteId":"a\r\nb"}}}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.invalid || r.Header.Get(header) != tc.want || len(r.Header.Values(header)) > 1 || r.Header.Get("PAYMENT-SIGNATURE") != base64.StdEncoding.EncodeToString([]byte(tc.payload)) {
+					t.Error("unexpected payment headers")
+				}
+			}))
+			defer srv.Close()
+			req, _ := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader([]byte("body")))
+			req.Header.Add(header, "stale")
+			req.Header.Add(header, "duplicate")
+			c := &RuntimeClient{httpClient: srv.Client()}
+			for i := 0; i < 2; i++ {
+				resp, err := c.RetryProviderWithAuthPayment(context.Background(), RetryProviderWithAuthPaymentRequest{Request: req, PaymentPayload: json.RawMessage(tc.payload), ExecutionID: "ape_1", ClaimReceipt: "receipt"})
+				if resp != nil {
+					resp.Body.Close()
+				}
+				if (err != nil) != tc.invalid {
+					t.Fatalf("retry error: %v", err)
+				}
+				if len(req.Header.Values(header)) != 2 || req.Header.Get(header) != "stale" {
+					t.Fatal("modified original request")
+				}
+			}
+		})
+	}
+}

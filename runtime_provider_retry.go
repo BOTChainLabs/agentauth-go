@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // RetryProviderWithAuthPaymentRequest retries a frozen business request with the
@@ -40,6 +41,34 @@ func (c *RuntimeClient) RetryProviderWithAuthPayment(ctx context.Context, in Ret
 		return nil, errors.New("agentauth: claim receipt required")
 	}
 	req := in.Request.Clone(ctx)
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	// A frozen request may carry a stale quote. Only the signed acceptance
+	// identifies the quote for this attempt, including on replay.
+	const quoteHeader = "X-AgentPay-Quote-Id"
+	for key := range req.Header {
+		if strings.EqualFold(key, quoteHeader) {
+			delete(req.Header, key)
+		}
+	}
+	var payload struct {
+		Accepted struct {
+			Extra struct {
+				QuoteID json.RawMessage `json:"quoteId"`
+			} `json:"extra"`
+		} `json:"accepted"`
+	}
+	if err := json.Unmarshal(in.PaymentPayload, &payload); err != nil {
+		return nil, errors.New("agentauth: invalid payment payload")
+	}
+	if raw := payload.Accepted.Extra.QuoteID; raw != nil {
+		var id string
+		if json.Unmarshal(raw, &id) != nil || len(id) > 128 || !validID(id, "") {
+			return nil, errors.New("agentauth: invalid payment quote ID")
+		}
+		req.Header.Set(quoteHeader, id)
+	}
 	if req.Body != nil && req.GetBody == nil {
 		return nil, errors.New("agentauth: request body must be replayable")
 	}
