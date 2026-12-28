@@ -121,3 +121,37 @@ func TestControllerRejectsWrongProjectBinding(t *testing.T) {
 		t.Fatal("accepted wrong Project")
 	}
 }
+
+func TestCloseBindingChallengeContract(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		valid      bool
+	}{
+		{`{"auth_agent_id":"aag_1","challenge_id":"chl_1","resource_binding_id":"arb_1"}`, "arb_1", true},
+		{`{"auth_agent_id":"aag_1","challenge_id":"chl_1","resource_binding_id":""}`, "", true},
+		{`{"auth_agent_id":"aag_1","challenge_id":"chl_1"}`, "", false},
+		{`{"auth_agent_id":"aag_1","challenge_id":"chl_other","resource_binding_id":"arb_1"}`, "", false},
+		{"redirect", "", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/v1/agents/aag_1/resource-binding-challenges/chl_1/close" || r.Header.Get("X-Controller-Key") != "test-key" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			if tc.body == "redirect" {
+				http.Redirect(w, r, "/other", http.StatusFound)
+				return
+			}
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		c, err := NewControllerClient(ControllerConfig{BaseURL: srv.URL, ControllerKey: "test-key", ProjectID: "proj_1"})
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		id, err := c.CloseBindingChallenge(context.Background(), "aag_1", "chl_1")
+		srv.Close()
+		if id != tc.want || (err == nil) != tc.valid {
+			t.Fatalf("body=%s id=%q err=%v", tc.body, id, err)
+		}
+	}
+}

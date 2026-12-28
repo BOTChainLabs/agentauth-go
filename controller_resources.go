@@ -181,6 +181,32 @@ func (c *ControllerClient) CreateBindingChallenge(ctx context.Context, agentID s
 	return out, nil
 }
 
+// CloseBindingChallenge prevents a challenge from being used to create a binding.
+// It returns an empty ID if the challenge was closed, or the existing binding ID
+// if the challenge was already used. The existing binding is not revoked.
+func (c *ControllerClient) CloseBindingChallenge(ctx context.Context, agentID, challengeID string) (string, error) {
+	if !validID(agentID, "aag_") {
+		return "", errors.New("agentauth: invalid Agent ID")
+	}
+	if !validID(challengeID, "chl_") {
+		return "", errors.New("agentauth: invalid binding challenge ID")
+	}
+	var out struct {
+		AgentID     string  `json:"auth_agent_id"`
+		ChallengeID string  `json:"challenge_id"`
+		BindingID   *string `json:"resource_binding_id"`
+	}
+	path := "agents/" + agentID + "/resource-binding-challenges/" + challengeID + "/close"
+	if err := c.call(ctx, http.MethodPost, path, challengeID, nil, &out, http.StatusOK); err != nil {
+		return "", err
+	}
+	if out.AgentID != agentID || out.ChallengeID != challengeID || out.BindingID == nil ||
+		(*out.BindingID != "" && !validID(*out.BindingID, "arb_")) {
+		return "", errors.New("agentauth: invalid challenge closure response")
+	}
+	return *out.BindingID, nil
+}
+
 func (c *ControllerClient) CreateBinding(ctx context.Context, agentID string, in CreateBindingRequest) (ResourceBinding, error) {
 	var out ResourceBinding
 	if !validID(agentID, "aag_") {
