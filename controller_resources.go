@@ -60,6 +60,53 @@ type Budget struct {
 	MaxInflightUnits  string `json:"max_inflight_units"`
 	InflightCount     int    `json:"inflight_count"`
 	MaxInflightCount  int    `json:"max_inflight_count"`
+	inflightCountSet  bool
+}
+
+// HasInflightCount reports whether JSON decoding saw inflight_count. A missing
+// field and a real 0 both leave InflightCount at 0, so callers that must not
+// treat absence as zero should check this flag. In-memory Budget values that
+// never went through JSON decoding report false.
+func (b *Budget) HasInflightCount() bool {
+	return b != nil && b.inflightCountSet
+}
+
+// UnmarshalJSON records whether inflight_count was present in the payload.
+func (b *Budget) UnmarshalJSON(data []byte) error {
+	type budgetJSON struct {
+		Unit              string `json:"unit"`
+		Scope             string `json:"scope"`
+		ResourceBindingID string `json:"resource_binding_id"`
+		BudgetDate        string `json:"budget_date"`
+		DailyLimit        string `json:"daily_limit"`
+		DailyCommitted    string `json:"daily_committed"`
+		DailyReserved     string `json:"daily_reserved"`
+		DailyAvailable    string `json:"daily_available"`
+		LifetimeLimit     string `json:"lifetime_limit"`
+		LifetimeCommitted string `json:"lifetime_committed"`
+		LifetimeReserved  string `json:"lifetime_reserved"`
+		LifetimeAvailable string `json:"lifetime_available"`
+		MaxInflightUnits  string `json:"max_inflight_units"`
+		InflightCount     *int   `json:"inflight_count"`
+		MaxInflightCount  int    `json:"max_inflight_count"`
+	}
+	var raw budgetJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*b = Budget{
+		Unit: raw.Unit, Scope: raw.Scope, ResourceBindingID: raw.ResourceBindingID,
+		BudgetDate: raw.BudgetDate, DailyLimit: raw.DailyLimit, DailyCommitted: raw.DailyCommitted,
+		DailyReserved: raw.DailyReserved, DailyAvailable: raw.DailyAvailable,
+		LifetimeLimit: raw.LifetimeLimit, LifetimeCommitted: raw.LifetimeCommitted,
+		LifetimeReserved: raw.LifetimeReserved, LifetimeAvailable: raw.LifetimeAvailable,
+		MaxInflightUnits: raw.MaxInflightUnits, MaxInflightCount: raw.MaxInflightCount,
+	}
+	if raw.InflightCount != nil {
+		b.InflightCount = *raw.InflightCount
+		b.inflightCountSet = true
+	}
+	return nil
 }
 
 type BindingChallengeRequest struct {
@@ -132,6 +179,32 @@ func (c *ControllerClient) CreateBindingChallenge(ctx context.Context, agentID s
 		return out, errors.New("agentauth: incomplete challenge response")
 	}
 	return out, nil
+}
+
+// CloseBindingChallenge prevents a challenge from being used to create a binding.
+// It returns an empty ID if the challenge was closed, or the existing binding ID
+// if the challenge was already used. The existing binding is not revoked.
+func (c *ControllerClient) CloseBindingChallenge(ctx context.Context, agentID, challengeID string) (string, error) {
+	if !validID(agentID, "aag_") {
+		return "", errors.New("agentauth: invalid Agent ID")
+	}
+	if !validID(challengeID, "chl_") {
+		return "", errors.New("agentauth: invalid binding challenge ID")
+	}
+	var out struct {
+		AgentID     string  `json:"auth_agent_id"`
+		ChallengeID string  `json:"challenge_id"`
+		BindingID   *string `json:"resource_binding_id"`
+	}
+	path := "agents/" + agentID + "/resource-binding-challenges/" + challengeID + "/close"
+	if err := c.call(ctx, http.MethodPost, path, challengeID, nil, &out, http.StatusOK); err != nil {
+		return "", err
+	}
+	if out.AgentID != agentID || out.ChallengeID != challengeID || out.BindingID == nil ||
+		(*out.BindingID != "" && !validID(*out.BindingID, "arb_")) {
+		return "", errors.New("agentauth: invalid challenge closure response")
+	}
+	return *out.BindingID, nil
 }
 
 func (c *ControllerClient) CreateBinding(ctx context.Context, agentID string, in CreateBindingRequest) (ResourceBinding, error) {
@@ -209,25 +282,47 @@ func (c *ControllerClient) checkBinding(v ResourceBinding, agentID string) error
 // call is shared by control-plane operations. Callers own the business key so
 // a lost response can be replayed with precisely the same request body.
 func (c *ControllerClient) call(ctx context.Context, method, path, key string, body, out any, success ...int) error {
+	raw, status, err := c.callRaw(ctx, method, path, key, body)
+	if err != nil {
+		return err
+	}
+	for _, code := range success {
+		if status == code {
+			if err := json.Unmarshal(raw, out); err != nil {
+				return fmt.Errorf("agentauth: decode response: %w", err)
+			}
+			return nil
+		}
+	}
+	apiErr := &APIError{StatusCode: status}
+	if json.Unmarshal(raw, apiErr) == nil && apiErr.Code != "" {
+		return apiErr
+	}
+	return fmt.Errorf("agentauth: HTTP %d: invalid error response", status)
+}
+
+// callRaw performs a control-plane request and returns the raw body plus status.
+// Success decoding is left to the caller so modes can peel a {"data": ...} envelope.
+func (c *ControllerClient) callRaw(ctx context.Context, method, path, key string, body any) ([]byte, int, error) {
 	if c == nil {
-		return errors.New("agentauth: nil ControllerClient")
+		return nil, 0, errors.New("agentauth: nil ControllerClient")
 	}
 	pathOnly, query, _ := strings.Cut(path, "?")
 	for _, part := range strings.Split(pathOnly, "/") {
 		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "?#%\\") {
-			return errors.New("agentauth: invalid path identifier")
+			return nil, 0, errors.New("agentauth: invalid path identifier")
 		}
 	}
 	if method != http.MethodGet {
 		if err := validateKey(key); err != nil {
-			return err
+			return nil, 0, err
 		}
 	} else if key != "" {
-		return errors.New("agentauth: GET must not carry an idempotency key")
+		return nil, 0, errors.New("agentauth: GET must not carry an idempotency key")
 	}
 	target, err := url.JoinPath(c.baseURL, "v1", pathOnly)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	if query != "" {
 		target += "?" + query
@@ -236,15 +331,15 @@ func (c *ControllerClient) call(ctx context.Context, method, path, key string, b
 	if body != nil {
 		payload, err = json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, 0, err
 		}
 		if len(payload) > 64<<10 {
-			return errors.New("agentauth: request body too large")
+			return nil, 0, errors.New("agentauth: request body too large")
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	req.Header.Set("X-Controller-Key", c.controllerKey)
 	if body != nil {
@@ -255,29 +350,17 @@ func (c *ControllerClient) call(ctx context.Context, method, path, key string, b
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("agentauth: control request: %w", err)
+		return nil, 0, fmt.Errorf("agentauth: control request: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	if len(raw) > maxResponseBytes {
-		return errors.New("agentauth: response too large")
+		return nil, 0, errors.New("agentauth: response too large")
 	}
-	for _, status := range success {
-		if resp.StatusCode == status {
-			if err := json.Unmarshal(raw, out); err != nil {
-				return fmt.Errorf("agentauth: decode response: %w", err)
-			}
-			return nil
-		}
-	}
-	apiErr := &APIError{StatusCode: resp.StatusCode}
-	if json.Unmarshal(raw, apiErr) == nil && apiErr.Code != "" {
-		return apiErr
-	}
-	return fmt.Errorf("agentauth: HTTP %d: invalid error response", resp.StatusCode)
+	return raw, resp.StatusCode, nil
 }
 
 func validateKey(key string) error {
